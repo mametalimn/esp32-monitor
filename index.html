@@ -1,0 +1,402 @@
+
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>ESP32 Wireless Monitor</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 18px;
+  background: #0b1020;
+  color: #e2e8f0;
+  font-family: Arial, sans-serif;
+}
+
+h1 {
+  color: #38bdf8;
+  font-size: 25px;
+}
+
+.card {
+  background: #172033;
+  border: 1px solid #26344e;
+  padding: 18px;
+  border-radius: 14px;
+  margin: 14px 0;
+}
+
+button, select {
+  border: none;
+  border-radius: 9px;
+  padding: 13px;
+  font-size: 15px;
+  margin: 4px;
+}
+
+button {
+  background: #2563eb;
+  color: white;
+}
+
+.start { background: #16a34a; }
+.stop { background: #dc2626; }
+.reset { background: #475569; }
+
+input, select {
+  background: #26344e;
+  color: white;
+}
+
+.value {
+  font-size: 25px;
+  color: #38bdf8;
+  font-weight: bold;
+}
+
+.muted {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.stat {
+  background: #202d44;
+  padding: 14px;
+  border-radius: 10px;
+}
+
+canvas {
+  width: 100%;
+  height: 180px;
+}
+
+#status {
+  color: #fbbf24;
+  margin: 12px 0;
+}
+
+</style>
+</head>
+
+<body>
+
+<h1>ESP32 Wireless Monitor</h1>
+<p class="muted">BLE CONTROL INTERFACE</p>
+
+<div class="card">
+
+<h3>Bluetooth Connection</h3>
+
+<p id="status">Disconnected</p>
+
+<button onclick="connectBLE()">
+CONNECT ESP32
+</button>
+
+<button class="reset" onclick="disconnectBLE()">
+DISCONNECT
+</button>
+
+</div>
+
+<div class="card">
+
+<h3>Monitor Control</h3>
+
+<button class="start" onclick="sendCommand('START')">
+START
+</button>
+
+<button class="stop" onclick="sendCommand('STOP')">
+STOP
+</button>
+
+<button class="reset" onclick="sendCommand('RESET')">
+RESET
+</button>
+
+<p>Channel Selection</p>
+
+<select id="channel">
+</select>
+
+<button onclick="setChannel()">APPLY</button>
+
+<p>Monitor Status: <span id="running">OFFLINE</span></p>
+
+</div>
+
+<div class="card">
+
+<h3>Packet Statistics</h3>
+
+<div class="grid">
+
+<div class="stat">
+<p class="muted">Total</p>
+<div class="value" id="total">0</div>
+</div>
+
+<div class="stat">
+<p class="muted">Management</p>
+<div class="value" id="mgmt">0</div>
+</div>
+
+<div class="stat">
+<p class="muted">Data</p>
+<div class="value" id="data">0</div>
+</div>
+
+<div class="stat">
+<p class="muted">Control</p>
+<div class="value" id="ctrl">0</div>
+</div>
+
+</div>
+</div>
+
+<div class="card">
+
+<h3>Signal Statistics</h3>
+
+<p>Average RSSI</p>
+<div class="value" id="rssi">0 dBm</div>
+
+<p>Minimum: <span id="min">0</span> dBm</p>
+<p>Maximum: <span id="max">0</span> dBm</p>
+
+<canvas id="chart" width="600" height="220"></canvas>
+
+</div>
+
+<div class="card">
+
+<h3>System Information</h3>
+
+<p>Current Channel: <span id="current">-</span></p>
+<p>Uptime: <span id="uptime">0</span> sec</p>
+<p>Free Heap: <span id="heap">0</span> bytes</p>
+
+</div>
+
+<script>
+
+const SERVICE =
+"12345678-1234-1234-1234-123456789000";
+
+const COMMAND =
+"12345678-1234-1234-1234-123456789001";
+
+const DATA =
+"12345678-1234-1234-1234-123456789002";
+
+let device;
+let commandChar;
+let dataChar;
+
+let history = [];
+
+const channelSelect =
+document.getElementById("channel");
+
+for (let i = 1; i <= 13; i++) {
+  const option = document.createElement("option");
+  option.value = i;
+  option.textContent = "Channel " + i;
+  if (i === 6) option.selected = true;
+  channelSelect.appendChild(option);
+}
+
+async function connectBLE() {
+
+  try {
+
+    document.getElementById("status").innerText =
+      "Searching...";
+
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{name: "ESP32S3-Monitor"}],
+      optionalServices: [SERVICE]
+    });
+
+    const server = await device.gatt.connect();
+
+    const service =
+      await server.getPrimaryService(SERVICE);
+
+    commandChar =
+      await service.getCharacteristic(COMMAND);
+
+    dataChar =
+      await service.getCharacteristic(DATA);
+
+    await dataChar.startNotifications();
+
+    dataChar.addEventListener(
+      "characteristicvaluechanged",
+      receiveData
+    );
+
+    document.getElementById("status").innerText =
+      "CONNECTED";
+
+    device.addEventListener(
+      "gattserverdisconnected",
+      () => {
+        document.getElementById("status").innerText =
+          "DISCONNECTED";
+      }
+    );
+
+  } catch(error) {
+
+    document.getElementById("status").innerText =
+      error.message;
+
+  }
+}
+
+async function disconnectBLE() {
+
+  if (device && device.gatt.connected) {
+    device.gatt.disconnect();
+  }
+
+  document.getElementById("status").innerText =
+    "Disconnected";
+}
+
+async function sendCommand(command) {
+
+  if (!commandChar) {
+    alert("Connect ESP32 first!");
+    return;
+  }
+
+  const bytes = new TextEncoder().encode(command);
+
+  await commandChar.writeValueWithResponse(bytes);
+}
+
+async function setChannel() {
+
+  const channel = channelSelect.value;
+
+  await sendCommand("SET:" + channel);
+}
+
+function receiveData(event) {
+
+  const bytes = event.target.value;
+
+  const text = new TextDecoder().decode(bytes);
+
+  try {
+
+    const d = JSON.parse(text);
+
+    document.getElementById("running").innerText =
+      d.running ? "RUNNING" : "STOPPED";
+
+    document.getElementById("total").innerText =
+      d.total;
+
+    document.getElementById("mgmt").innerText =
+      d.management;
+
+    document.getElementById("data").innerText =
+      d.data;
+
+    document.getElementById("ctrl").innerText =
+      d.control;
+
+    document.getElementById("rssi").innerText =
+      d.averageRSSI + " dBm";
+
+    document.getElementById("min").innerText =
+      d.minRSSI;
+
+    document.getElementById("max").innerText =
+      d.maxRSSI;
+
+    document.getElementById("current").innerText =
+      d.channel;
+
+    document.getElementById("uptime").innerText =
+      d.uptime;
+
+    document.getElementById("heap").innerText =
+      d.freeHeap;
+
+    if (d.running && d.total > 0) {
+      history.push(d.averageRSSI);
+      if (history.length > 40) history.shift();
+      drawChart();
+    }
+
+  } catch(error) {
+
+    console.error("Invalid data", error);
+
+  }
+}
+
+function drawChart() {
+
+  const canvas = document.getElementById("chart");
+  const ctx = canvas.getContext("2d");
+
+  const w = canvas.width;
+  const h = canvas.height;
+
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = 1;
+
+  for (let i = 0; i < 5; i++) {
+    let y = i * h / 4;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  if (history.length < 2) return;
+
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 3;
+
+  ctx.beginPath();
+
+  history.forEach((value, i) => {
+
+    const x = i * w / 39;
+
+    const y = h - ((value + 100) / 80) * h;
+
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+
+  });
+
+  ctx.stroke();
+}
+
+</script>
+
+</body>
+</html>
